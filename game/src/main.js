@@ -19,9 +19,10 @@ let camera = 'chase'; // chase | cockpit
 let tGlobal = 0;
 let lastScore = 0;
 let muted = false;
-let best = Number(localStorage.getItem('mothlight-best') || 0);
+let best = 0;
+try { best = Number(localStorage.getItem('mothlight-best') || 0); } catch (e) { best = 0; }
 const keys = {};
-let pointer = null;
+let pointer = null; let pointerId = null;
 const particles = [];
 const buttons = [];
 
@@ -101,7 +102,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyM') muted = !muted;
   if (screen !== 'flying') {
     if (screen === 'done' && e.code === 'Enter') startMission((missionIndex + 1) % 3);
-    if (screen === 'done' && e.code === 'KeyR') startMission(missionIndex);
+    if ((screen === 'done' || screen === 'paused') && e.code === 'KeyR') startMission(missionIndex);
     return;
   }
   if (e.code === 'KeyX' || e.code === 'KeyB') doDrop();
@@ -118,6 +119,7 @@ function canvasPos(e) {
 }
 cv.addEventListener('pointerdown', e => {
   ensureAudio();
+  try { cv.setPointerCapture(e.pointerId); } catch (err) {}
   const p = canvasPos(e);
   for (const b of buttons) {
     if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) {
@@ -126,17 +128,30 @@ cv.addEventListener('pointerdown', e => {
       return;
     }
   }
-  if (screen === 'title') { startMission(missionIndex); return; }
+  if (screen === 'title') {
+    for (let i = 0; i < 3; i++) {
+      const y = 238 + i * 92;
+      if (p.y >= y - 38 && p.y <= y + 42 && p.x >= W / 2 - 380 && p.x <= W / 2 + 380) {
+        startMission(i); return;
+      }
+    }
+    startMission(missionIndex); return;
+  }
   if (screen === 'done') { startMission((missionIndex + 1) % 3); return; }
-  pointer = p;
+  pointer = p; pointerId = e.pointerId;
 });
-cv.addEventListener('pointermove', e => { if (pointer) pointer = canvasPos(e); });
+cv.addEventListener('pointermove', e => { if (pointer && e.pointerId === pointerId) pointer = canvasPos(e); });
 function releasePointer(e) {
-  pointer = null;
+  if (e.pointerId === pointerId) { pointer = null; pointerId = null; }
   for (const b of buttons) if (b.pointerId === e.pointerId) { b.held = false; b.pointerId = null; }
 }
 cv.addEventListener('pointerup', releasePointer);
 cv.addEventListener('pointercancel', releasePointer);
+addEventListener('blur', () => {
+  for (const k in keys) keys[k] = false;
+  pointer = null; pointerId = null;
+  for (const b of buttons) { b.held = false; b.pointerId = null; }
+});
 
 // ---------- projection ----------
 function horizonY() { return 318 - s.pitch * 46 - clamp(s.alt - 520, -420, 700) * 0.045; }
@@ -147,7 +162,7 @@ function project(dist, x, alt) {
   const lat = (x - s.x) - dz * Math.sin(s.heading * Math.PI / 180) * 0.72;
   return {
     x: W / 2 + lat * scale * 1.12,
-    y: horizonY() + (s.alt - alt) * scale * 0.6,
+    y: horizonY() + (s.alt - alt) * scale * 0.44,
     scale, dz,
   };
 }
@@ -183,7 +198,7 @@ function drawSky() {
   }
   ctx.globalAlpha = 1;
   // moon + halo
-  const mx = 438 - s.heading * 6, my = 108;
+  const mx = 362 - s.heading * 6, my = 196;
   const halo = ctx.createRadialGradient(mx, my, 10, mx, my, 150);
   halo.addColorStop(0, 'rgba(255,238,196,0.5)'); halo.addColorStop(1, 'rgba(255,238,196,0)');
   ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(mx, my, 150, 0, 7); ctx.fill();
@@ -307,7 +322,7 @@ function drawBarge(t) {
   // target rings on deck (the bullseye the drop sight aims at)
   if (!t.done) {
     const pulse = 1 + Math.sin(tGlobal * 4) * 0.06;
-    for (const [rad, col] of [[95, 'rgba(255,120,90,0.85)'], [58, 'rgba(255,205,110,0.95)'], [26, '#fff3c4']]) {
+    for (const [rad, col] of [[132, 'rgba(255,120,90,0.8)'], [76, 'rgba(255,205,110,0.95)'], [40, '#fff3c4']]) {
       ctx.strokeStyle = col; ctx.lineWidth = Math.max(1.2, 4.4 * sc);
       ctx.beginPath();
       ctx.ellipse(p.x - wHalf * 0.18, deckY - 4 * sc, rad * sc * pulse, rad * sc * 0.3 * pulse, 0, 0, 7);
@@ -412,6 +427,10 @@ function drawDropSight() {
   const err = Math.hypot(pred.dist - nt.dist, (pred.x - nt.x) * 1.25);
   const col = err <= 132 ? '#7dff9a' : err <= 240 ? '#ffd166' : 'rgba(255,150,120,0.9)';
   const r = clamp(52 * p.scale, 12, 64);
+  if (p.y > H - 64) {
+    text('▼ DROP SIGHT BELOW — descend or slow', clamp(p.x, 240, W - 240), H - 52, 17, col);
+    p.y = H - 64;
+  }
   ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.setLineDash([9, 7]);
   ctx.beginPath(); ctx.ellipse(p.x, p.y, r, r * 0.34, 0, 0, 7); ctx.stroke();
   ctx.setLineDash([]);
@@ -676,12 +695,13 @@ function drawHUD() {
   ctx.strokeStyle = 'rgba(255,205,140,0.4)'; ctx.lineWidth = 1.6;
   ctx.beginPath(); ctx.roundRect(W / 2 - 210, 14, 420, 52, 13); ctx.stroke();
   const hdg = (s.heading + 360) % 360;
-  for (let d = -60; d <= 60; d += 15) {
-    const val = Math.round(((hdg + d) % 360 + 360) % 360);
-    const x = W / 2 + d * 3.1;
-    const label = val === 0 ? 'N' : val === 90 ? 'E' : val === 180 ? 'S' : val === 270 ? 'W' : String(Math.round(val / 10));
-    text(label, x, 32, val % 90 === 0 ? 18 : 13, val % 90 === 0 ? '#ffd166' : '#b9c6de');
+  for (let a = Math.floor((hdg - 62) / 15) * 15; a <= hdg + 62; a += 15) {
+    const val = ((a % 360) + 360) % 360;
+    const x = W / 2 + (a - hdg) * 3.1;
     ctx.fillStyle = '#8fa3c4'; ctx.fillRect(x - 1, 48, 2, 8);
+    if (val % 30 !== 0) continue;
+    const label = val === 0 ? 'N' : val === 90 ? 'E' : val === 180 ? 'S' : val === 270 ? 'W' : String(val / 10);
+    text(label, x, 32, val % 90 === 0 ? 18 : 14, val % 90 === 0 ? '#ffd166' : '#b9c6de');
   }
   ctx.fillStyle = '#ffd166';
   poly([{ x: W / 2 - 8, y: 58 }, { x: W / 2 + 8, y: 58 }, { x: W / 2, y: 68 }], '#ffd166');
@@ -760,6 +780,8 @@ function drawButtons() {
     { label: 'THR −', x: 18, y: H - 132, input: 'throttleDown' },
     { label: 'GEAR', x: 118, y: H - 132, action: () => { s.gear = !s.gear; } },
     { label: 'FLAPS', x: 218, y: H - 132, action: () => { s.flaps = !s.flaps; } },
+    { label: 'BRAKE', x: 18, y: H - 260, input: 'brake' },
+    { label: 'PAUSE', x: W - 118, y: H - 260, action: () => { screen = screen === 'flying' ? 'paused' : 'flying'; } },
     { label: 'CAM', x: W - 118, y: H - 196, action: () => { camera = camera === 'chase' ? 'cockpit' : 'chase'; } },
     { label: 'DROP', x: W - 218, y: H - 132, w: 200, action: doDrop, hot: true },
   ];
@@ -875,24 +897,24 @@ function stageShot(name) {
   screen = 'flying'; tGlobal = 3.7;
   if (name === 'drop') {
     startMission(0); screen = 'flying';
-    Object.assign(s, { dist: 600, x: -52, alt: 462, speed: 84, heading: 5, bank: 9, pitch: 0.08, throttle: 0.6, score: 0, crates: 7 });
+    Object.assign(s, { dist: 600, x: -52, alt: 462, speed: 84, heading: 5, bank: 9, pitch: 0.08, throttle: 0.6, score: 0, crates: 7, time: 14, vspeed: -36 });
     s.falling.push({ dist: 1010, x: -78, alt: 292, vDist: 60, vX: 4, vAlt: -108, sway: 1.2 });
     s.message = 'Barge Wren ahead — crate away, watch her drift'; s.messageT = 3;
   } else if (name === 'hoop') {
     startMission(1); screen = 'flying';
-    Object.assign(s, { dist: 820, x: -84, alt: 512, speed: 92, heading: -4, bank: -13, pitch: 0.12, throttle: 0.72, score: 320 });
+    Object.assign(s, { dist: 820, x: -84, alt: 512, speed: 92, heading: -4, bank: -13, pitch: 0.12, throttle: 0.72, score: 0, time: 12, vspeed: 54 });
     s.message = 'Thread the lantern hoop'; s.messageT = 3;
   } else if (name === 'landing') {
     startMission(0); screen = 'flying';
     s.targets.forEach(t => { t.done = true; t.points = 270; });
     Object.assign(s, {
       dist: MISSIONS[0].length - 540, x: 12, alt: 142, speed: 67, heading: -3,
-      bank: -5, pitch: -0.18, throttle: 0.3, gear: true, flaps: true, score: 1980, crates: 2, fuel: 38,
+      bank: -5, pitch: -0.18, throttle: 0.3, gear: true, flaps: true, score: 1980, crates: 2, fuel: 38, time: 68, vspeed: -118,
     });
     s.message = 'Mothlight Pier — gear down, ease her in'; s.messageT = 3;
   } else if (name === 'cockpit') {
     startMission(2); screen = 'flying'; camera = 'cockpit';
-    Object.assign(s, { dist: 900, x: 60, alt: 548, speed: 88, heading: 7, bank: 11, pitch: 0.05, throttle: 0.66, score: 540, gear: false, flaps: false });
+    Object.assign(s, { dist: 900, x: 60, alt: 548, speed: 88, heading: 7, bank: 11, pitch: 0.05, throttle: 0.66, score: 0, crates: 6, time: 16, vspeed: 28, gear: false, flaps: false });
     s.falling.push({ dist: 1340, x: 120, alt: 392, vDist: 70, vX: 16, vAlt: -108, sway: 0.6 });
     s.message = 'Monsoon crosswind — crate away'; s.messageT = 3;
   }
@@ -922,7 +944,7 @@ function frame(ts) {
     }
     if (s.phase === 'done') {
       screen = 'done';
-      if (s.score > best) { best = s.score; localStorage.setItem('mothlight-best', String(best)); }
+      if (s.score > best) { best = s.score; try { localStorage.setItem('mothlight-best', String(best)); } catch (e) {} }
       chime(s.landing && s.landing.ok ? 1046 : 392, 0.5, 0.14);
     }
   } else if (screen === 'title') {

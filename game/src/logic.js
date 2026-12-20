@@ -201,8 +201,9 @@ export function gradeFor(score, missionIndex) {
 function finish(s, verdict) {
   const m = MISSIONS[s.mission];
   s.phase = 'done'; s.verdict = verdict;
-  const timeBonus = Math.max(0, Math.round((m.par - s.time) * 4));
-  const storesBonus = Math.round(s.fuel * 1.6 + s.hull * 1.2 + s.crates * 15);
+  const arrived = !!(s.landing && s.landing.ok);
+  const timeBonus = arrived ? Math.max(0, Math.round((m.par - s.time) * 4)) : 0;
+  const storesBonus = Math.round((s.fuel * 1.6 + s.hull * 1.2 + s.crates * 15) * (arrived ? 1 : 0.25));
   s.score += timeBonus + storesBonus;
   s.breakdown = { timeBonus, storesBonus, grade: gradeFor(s.score, s.mission) };
 }
@@ -224,6 +225,7 @@ export function stepFlight(s, input, dt) {
     s.heading *= (1 - 1.6 * dt); s.bank *= (1 - 4 * dt); s.alt = 0; s.vspeed = 0;
     if (s.dist > m.length + 980 && s.speed > 26) {
       s.hull = Math.max(0, s.hull - 25);
+      if (s.landing) s.score += 70 - s.landing.points;
       s.landing = { ok: false, label: 'Rolled off the pier end', points: 70 };
       finish(s, s.landing.label);
     } else if (s.speed <= 1.5) {
@@ -263,10 +265,10 @@ export function stepFlight(s, input, dt) {
   for (const t of s.targets) {
     if (t.done) continue;
     if (t.type === 'hoop' && s.dist >= t.dist) {
-      const err = Math.hypot((s.x - t.x) * 0.9, (s.alt - t.alt) * 0.55);
+      const err = Math.hypot((s.x - t.x) * 0.95, (s.alt - t.alt) * 0.82);
       t.done = true;
-      if (err <= 120) {
-        const centreBonus = Math.round((1 - err / 120) * 140);
+      if (err <= 125) {
+        const centreBonus = Math.round((1 - err / 125) * 140);
         const streakBonus = Math.min(s.streak * 30, 150);
         t.points = 200 + centreBonus + streakBonus;
         t.result = err <= 45 ? 'Dead centre' : 'Through the lanterns';
