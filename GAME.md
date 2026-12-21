@@ -29,7 +29,12 @@ crates left + beating par. Grade S to D.
 1. Lantern Run — six barge drops, 2 kt breeze, learn the sight.
 2. Firefly Slalom — five lantern hoops interleaved with three drops.
 3. Monsoon Dock — 13 kt crosswind, rain, four drops and two hoops,
-   least fuel.
+   least fuel, plus telegraphed gusts.
+
+Each sortie marks one golden barge worth double points. Gusts warn for
+2 s, then blow 4 s at +10 kt; sight, crate and airframe all read the
+same effective wind. The pier has PAPI approach lanterns, and the sky
+warms toward dawn along the course.
 
 ## Presentation
 Chase view shows the built biplane (two wings, struts, pilot, scarf,

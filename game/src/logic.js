@@ -20,7 +20,7 @@ export const MISSIONS = [
     targets: [
       { type: 'drop', dist: 1500, x: -70, label: 'Barge Wren' },
       { type: 'drop', dist: 2600, x: 80, label: 'Barge Otter' },
-      { type: 'drop', dist: 3700, x: -110, label: 'Barge Heron' },
+      { type: 'drop', dist: 3700, x: -110, label: 'Barge Heron', golden: true },
       { type: 'drop', dist: 4800, x: 30, label: 'Barge Kite' },
       { type: 'drop', dist: 5900, x: 130, label: 'Barge Mole' },
       { type: 'drop', dist: 7000, x: -40, label: 'Barge Vole' },
@@ -36,7 +36,7 @@ export const MISSIONS = [
       { type: 'drop', dist: 2400, x: 90, label: 'Barge Wren' },
       { type: 'hoop', dist: 3400, x: 140, alt: 380, label: 'Hoop 2' },
       { type: 'hoop', dist: 4400, x: -130, alt: 640, label: 'Hoop 3' },
-      { type: 'drop', dist: 5400, x: -50, label: 'Barge Otter' },
+      { type: 'drop', dist: 5400, x: -50, label: 'Barge Otter', golden: true },
       { type: 'hoop', dist: 6400, x: 30, alt: 460, label: 'Hoop 4' },
       { type: 'drop', dist: 7500, x: 130, label: 'Barge Heron' },
       { type: 'hoop', dist: 8500, x: -40, alt: 540, label: 'Hoop 5' },
@@ -46,12 +46,12 @@ export const MISSIONS = [
     id: 'monsoon-dock',
     name: 'Monsoon Dock',
     brief: 'A 13-knot crosswind, rain on the goggles, and a floating dock that will not wait.',
-    length: 9200, fuel: 84, wind: 13, par: 84, crates: 7, rain: true,
+    length: 9200, fuel: 84, wind: 13, par: 84, crates: 7, rain: true, gusts: true,
     targets: [
       { type: 'drop', dist: 1500, x: 110, label: 'Barge Kite' },
       { type: 'hoop', dist: 2700, x: -110, alt: 560, label: 'Hoop 1' },
       { type: 'drop', dist: 3900, x: -130, label: 'Barge Mole' },
-      { type: 'drop', dist: 5100, x: 60, label: 'Barge Vole' },
+      { type: 'drop', dist: 5100, x: 60, label: 'Barge Vole', golden: true },
       { type: 'hoop', dist: 6300, x: 130, alt: 420, label: 'Hoop 2' },
       { type: 'drop', dist: 7500, x: -30, label: 'Barge Wren' },
     ],
@@ -84,6 +84,8 @@ export function newFlight(missionIndex) {
     phase: 'flying', // flying | rollout | done
     verdict: null, landing: null, message: '', messageT: 0,
     scrapeCd: 0, dropCd: 0,
+    splashes: [], // {dist, x, t, points} crate splash rings for the renderer
+    gustPhase: 'calm', gustDir: 1, gustT: 9, // monsoon gust cycle
   };
 }
 
@@ -91,10 +93,37 @@ export function nextTarget(s) {
   return s.targets.find(t => !t.done) || null;
 }
 
+// Monsoon gusts: calm -> 2 s telegraph (reeds flatten, HUD warns) -> 4 s blow.
+// The drop sight and crate physics read the same effective wind, so a crate
+// released mid-gust still lands where the sight said; the skill is timing
+// the release around the telegraph.
+export function effectiveWind(s) {
+  const m = MISSIONS[s.mission];
+  return m.wind + (s.gustPhase === 'blow' ? s.gustDir * 10 : 0);
+}
+function stepGust(s, dt) {
+  const m = MISSIONS[s.mission];
+  if (!m.gusts || s.phase !== 'flying') { s.gustPhase = 'calm'; return; }
+  s.gustT -= dt;
+  if (s.gustT > 0) return;
+  if (s.gustPhase === 'calm') {
+    s.gustPhase = 'warn'; s.gustT = 2;
+    s.gustDir = (Math.floor(s.time / 15) % 2 === 0) ? 1 : -1;
+    if (s.messageT < 0.8) { // do not eat a fresh delivery/tank message
+      s.message = `Gust coming ${s.gustDir > 0 ? '▶' : '◀'} — hold her steady`;
+      s.messageT = 2;
+    }
+  } else if (s.gustPhase === 'warn') {
+    s.gustPhase = 'blow'; s.gustT = 4;
+  } else {
+    s.gustPhase = 'calm'; s.gustT = 9;
+  }
+}
+
 // Where would a crate released right now land? Integrates the same physics
 // stepCrate uses, so the painted drop sight never lies.
 export function predictDrop(s) {
-  const m = MISSIONS[s.mission];
+  const wind = effectiveWind(s); // frozen at release, like the crate itself
   let dist = s.dist, x = s.x, alt = s.alt;
   let vDist = s.speed * 1.55, vX = Math.sin(s.heading * Math.PI / 180) * s.speed * 1.1;
   let vAlt = s.vspeed * 0.4;
@@ -102,7 +131,7 @@ export function predictDrop(s) {
   for (let i = 0; i < 30 * 20 && alt > 0; i++) {
     vAlt = Math.max(vAlt - 195 * dt, -112); // parachute terminal sink
     vDist *= (1 - 0.34 * dt);               // canopy drag kills forward speed
-    vX += (m.wind * 6 - vX) * 0.8 * dt;     // drift toward wind speed
+    vX += (wind * 6 - vX) * 0.8 * dt; // drift toward wind speed
     dist += vDist * dt; x += vX * dt; alt += vAlt * dt;
   }
   return { dist, x };
@@ -116,6 +145,10 @@ export function releaseCrate(s) {
     vDist: s.speed * 1.55,
     vX: Math.sin(s.heading * Math.PI / 180) * s.speed * 1.1,
     vAlt: s.vspeed * 0.4, sway: 0,
+    // The canopy rides the air mass it was released into: wind is frozen
+    // at release, so a gust starting or ending mid-fall cannot move the
+    // landing away from where the sight promised.
+    wind: effectiveWind(s),
   };
   s.falling.push(crate);
   return crate;
@@ -139,6 +172,7 @@ function landCrate(s, crate) {
   }
   if (!best || bestErr > 420) {
     s.streak = 0;
+    s.splashes.push({ dist: crate.dist, x: crate.x, t: 0, points: 0 });
     s.message = 'Crate splashes down alone'; s.messageT = 2.4;
     return { points: 0, label: 'No barge near', error: bestErr };
   }
@@ -148,19 +182,20 @@ function landCrate(s, crate) {
   else s.streak = 0;
   if (bestErr <= 56) s.bullseyes += 1;
   best.done = true; best.result = scored.label;
-  best.points = scored.points + streakBonus;
+  // The golden barge carries the festival lanterns: every point counts double.
+  best.points = (scored.points + streakBonus) * (best.golden ? 2 : 1);
   s.score += best.points;
-  s.message = `${best.label}: ${scored.label} +${best.points}`;
+  s.splashes.push({ dist: crate.dist, x: crate.x, t: 0, points: best.points });
+  s.message = `${best.golden ? '★ ' : ''}${best.label}: ${scored.label} +${best.points}`;
   s.messageT = 2.8;
   return { ...scored, points: best.points, error: bestErr, target: best };
 }
 
 function stepCrates(s, dt) {
-  const m = MISSIONS[s.mission];
   for (const c of s.falling) {
     c.vAlt = Math.max(c.vAlt - 195 * dt, -112);
     c.vDist *= (1 - 0.34 * dt);
-    c.vX += (m.wind * 6 - c.vX) * 0.8 * dt;
+    c.vX += ((c.wind ?? effectiveWind(s)) * 6 - c.vX) * 0.8 * dt;
     c.dist += c.vDist * dt; c.x += c.vX * dt; c.alt += c.vAlt * dt;
     c.sway += dt * 2.2;
     if (c.alt <= 0) { c.alt = 0; c.landed = landCrate(s, c); }
@@ -189,7 +224,8 @@ export function judgeLanding(s) {
 
 export function gradeFor(score, missionIndex) {
   const m = MISSIONS[missionIndex];
-  const maxish = m.targets.length * 330 + 760 + 300;
+  // Denominator counts streak build-up and the golden barge's double.
+  const maxish = m.targets.length * 370 + 420 + 760 + 300;
   const r = score / maxish;
   if (r >= 0.82) return 'S';
   if (r >= 0.66) return 'A';
@@ -201,6 +237,7 @@ export function gradeFor(score, missionIndex) {
 function finish(s, verdict) {
   const m = MISSIONS[s.mission];
   s.phase = 'done'; s.verdict = verdict;
+  s.gustPhase = 'calm'; s.splashes = [];
   const arrived = !!(s.landing && s.landing.ok);
   const timeBonus = arrived ? Math.max(0, Math.round((m.par - s.time) * 4)) : 0;
   const storesBonus = Math.round((s.fuel * 1.6 + s.hull * 1.2 + s.crates * 15) * (arrived ? 1 : 0.25));
@@ -216,6 +253,9 @@ export function stepFlight(s, input, dt) {
   s.messageT = Math.max(0, s.messageT - dt);
   s.scrapeCd = Math.max(0, s.scrapeCd - dt);
   s.dropCd = Math.max(0, s.dropCd - dt);
+  stepGust(s, dt);
+  for (const sp of s.splashes) sp.t += dt;
+  s.splashes = s.splashes.filter(sp => sp.t < 3.2);
   stepCrates(s, dt);
 
   if (s.phase === 'rollout') {
@@ -255,7 +295,8 @@ export function stepFlight(s, input, dt) {
   if (s.flaps && s.speed < 92 && s.alt > 55) s.vspeed += 42; // flap lift, fades in ground effect
   s.alt = clamp(s.alt + s.vspeed * dt, 0, MAX_ALT);
   s.dist += Math.cos(s.heading * Math.PI / 180) * s.speed * 1.55 * dt;
-  s.x += (Math.sin(s.heading * Math.PI / 180) * s.speed * 1.1 + m.wind * 1.35) * dt;
+  s.x += (Math.sin(s.heading * Math.PI / 180) * s.speed * 1.1 + effectiveWind(s) * 1.35) * dt;
+  if (s.gustPhase === 'blow') s.bank += Math.sin(s.time * 7.3) * 14 * dt; // gust buffet
   s.x = clamp(s.x, -COURSE_HALF_WIDTH - 160, COURSE_HALF_WIDTH + 160);
 
   if (s.fuel > 0) s.fuel = Math.max(0, s.fuel - (0.16 + s.throttle * 0.62) * dt * 1.5);

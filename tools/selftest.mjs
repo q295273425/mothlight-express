@@ -180,5 +180,67 @@ for (let i = 0; i < 3; i++) {
   check(`autopilot hull survives ${MISSIONS[i].name}`, s.hull > 40, `hull=${s.hull}`);
 }
 
+// --- golden barge + monsoon gusts (morning iteration) ---
+{
+  check('every mission has one golden barge',
+    MISSIONS.every(m => m.targets.filter(t => t.golden).length === 1));
+  const dropOn = (golden) => {
+    const s = newFlight(0);
+    const t = s.targets.find(x => x.type === 'drop');
+    t.golden = golden;
+    Object.assign(s, { dist: t.dist - 560, x: t.x - 14, alt: 430, speed: 78, heading: 0 });
+    // walk the release point until the sight sits on the rings
+    for (let i = 0; i < 400; i++) {
+      const pred = predictDrop(s);
+      if (Math.hypot(pred.dist - t.dist, (pred.x - t.x) * 1.25) < 40) break;
+      s.dist += 2;
+    }
+    releaseCrate(s);
+    let guard = 0;
+    while (s.falling.length && guard++ < 30 * 30) stepFlight(s, idle, 1 / 30);
+    return t.points;
+  };
+  const plain = dropOn(false), gold = dropOn(true);
+  check('golden barge pays double', gold === plain * 2 && plain >= 220, `${plain} -> ${gold}`);
+
+  const s = newFlight(2);
+  check('gust starts calm', s.gustPhase === 'calm');
+  const phases = [];
+  for (let i = 0; i < 30 * 40; i++) {
+    stepFlight(s, idle, 1 / 30);
+    if (phases[phases.length - 1] !== s.gustPhase) phases.push(s.gustPhase);
+    if (s.phase === 'done') break;
+  }
+  check('gust cycle telegraphs before blowing',
+    phases.join(',').includes('warn,blow'), phases.join(','));
+  const calm = newFlight(2); Object.assign(calm, { dist: 800, x: 0, alt: 520, speed: 88 });
+  const gusty = newFlight(2);
+  Object.assign(gusty, { dist: 800, x: 0, alt: 520, speed: 88, gustPhase: 'blow', gustDir: 1 });
+  check('gust pushes the drop sight downwind',
+    predictDrop(gusty).x > predictDrop(calm).x + 25,
+    `${predictDrop(calm).x} vs ${predictDrop(gusty).x}`);
+  // Sight stays honest across a gust transition mid-fall (wind frozen).
+  for (const [phase, t] of [['warn', 0.5], ['blow', 0.5]]) {
+    const a = newFlight(2);
+    Object.assign(a, { dist: 800, x: 0, alt: 520, speed: 88, gustPhase: phase, gustDir: 1, gustT: t });
+    a.targets.forEach(x => { x.done = true; });
+    const pred = predictDrop(a);
+    const c = releaseCrate(a);
+    let guard = 0;
+    while (c.alt > 0 && guard++ < 30 * 30) stepFlight(a, idle, 1 / 30);
+    check(`sight honest across gust ${phase}->next`,
+      Math.abs(c.x - pred.x) < 26 && Math.abs(c.dist - pred.dist) < 26,
+      `pred ${pred.dist.toFixed(0)},${pred.x.toFixed(0)} got ${c.dist.toFixed(0)},${c.x.toFixed(0)}`);
+  }
+  check('splash recorded on crate landing', (() => {
+    const a = newFlight(0);
+    Object.assign(a, { dist: 1200, x: -60, alt: 300, speed: 80 });
+    releaseCrate(a);
+    let guard = 0;
+    while (a.falling.length && guard++ < 30 * 30) stepFlight(a, idle, 1 / 30);
+    return a.splashes.length >= 1;
+  })());
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
